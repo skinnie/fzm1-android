@@ -1,0 +1,52 @@
+# PATH  LABEL  UID GID DIRMODE FILEMODE   (longest prefix wins; "-" = existing, leave alone)
+/system                                    -                                 - - - -
+/system/lib                                -                                 - - - -
+/system/lib/modules                        -                                 - - - -
+/system/lib/modules/6.18.21-fzm1cam+       u:object_r:system_lib_file:s0     0 0 0755 0644
+/system/etc                                -                                 - - - -
+/system/etc/init                           -                                 - - - -
+# storage fix (the eMMC controller 80860F14:00 must not be voldmanaged; only the SD slot 80860F14:02)
+/fstab.bliss_x86_64                        u:object_r:rootfs:s0              0 2000 0755 0640
+/system/vendor                             -                                 - - - -
+/system/vendor/etc                         -                                 - - - -
+/system/vendor/etc/fstab.internal.x86      u:object_r:vendor_configs_file:s0 0 0 0755 0644
+/system/vendor/etc/external_camera_config.xml u:object_r:vendor_configs_file:s0 0 0 0755 0644
+# M2: cameras, GPS, sensors, mobile network, stay-awake
+/system/bin                                -                                 - - - -
+/system/bin/fzm1camd                       u:object_r:system_file:s0         0 2000 0755 0755
+/system/bin/qmigps                         u:object_r:system_file:s0         0 2000 0755 0755
+/system/bin/fzm1-cam-start.sh              u:object_r:system_file:s0         0 2000 0755 0755
+/system/bin/fzm1-camd.sh                   u:object_r:system_file:s0         0 2000 0755 0755
+/system/bin/fzm1-gps.sh                    u:object_r:system_file:s0         0 2000 0755 0755
+/system/bin/fzm1-wifi-watchdog.sh          u:object_r:system_file:s0         0 2000 0755 0755
+/system/etc/init.sh                        u:object_r:system_file:s0         0 0 0755 0644
+/system/etc/gps_debug.conf                 u:object_r:system_file:s0         0 0 0755 0644
+/system/etc/init/fzm1.rc                   u:object_r:system_file:s0         0 0 0755 0644
+/system/usr                                -                                 - - - -
+/system/usr/keylayout                      -                                 - - - -
+/system/usr/keylayout/Android_Power_Button.kl u:object_r:system_file:s0      0 0 0755 0644
+/system/vendor/lib                         -                                 - - - -
+/system/vendor/lib/libfzm1camshim.so       u:object_r:vendor_file:s0         0 0 0755 0644
+/system/vendor/lib64                       -                                 - - - -
+/system/vendor/lib64/hw                    -                                 - - - -
+/system/vendor/lib64/hw/gps.qmi.so         u:object_r:vendor_file:s0         0 0 0755 0644
+/system/vendor/lib64/hw/sensors.iio.so     u:object_r:vendor_file:s0         0 0 0755 0644
+/system/vendor/lib64/libreference-ril.so   u:object_r:vendor_file:s0         0 0 0755 0644
+/system/vendor/etc/vintf                   -                                 - - - -
+/system/vendor/etc/vintf/manifest          -                                 - - - -
+/system/vendor/etc/vintf/manifest/fzm1-radio.xml u:object_r:vendor_configs_file:s0 0 0 0755 0644
+/system/vendor/etc/permissions             -                                 - - - -
+/system/vendor/etc/permissions/fzm1-telephony.xml u:object_r:vendor_configs_file:s0 0 0 0755 0644
+# M3: apps installed at first boot, speed tweaks, first-boot defaults
+/system/etc/fzm1-apps                      u:object_r:system_file:s0         0 0 0755 0644
+/system/bin/fzm1-tweaks.sh                 u:object_r:system_file:s0         0 2000 0755 0755
+/system/bin/fzm1-firstboot.sh              u:object_r:system_file:s0         0 2000 0755 0755
+# build number in build.prop; wallpapers
+/system/build.prop                         u:object_r:system_file:s0         0 0 0755 0600
+/system/media                              -                                 - - - -
+/system/media/fzm1-wallpapers              u:object_r:system_file:s0         0 0 0755 0644
+/system/etc/init/fzm1-adb.rc               u:object_r:system_file:s0         0 0 0755 0644
+/adb_keys                                  u:object_r:adb_keys_file:s0       0 0 0755 0644
+# recovery for installed systems (copied to <install partition>/fzm1rec by fzm1-recovery.sh)
+/system/etc/fzm1rec                        u:object_r:system_file:s0         0 0 0755 0644
+/system/bin/fzm1-recovery.sh               u:object_r:system_file:s0         0 2000 0755 0755

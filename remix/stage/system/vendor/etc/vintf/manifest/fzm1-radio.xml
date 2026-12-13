@@ -1,0 +1,8 @@
+<!-- FZ-M1: Sierra EM7305 modem through our RIL (libril registers IRadio 1.1 slot1) -->
+<manifest version="1.0" type="device">
+    <hal format="hidl">
+        <name>android.hardware.radio</name>
+        <transport>hwbinder</transport>
+        <fqname>@1.1::IRadio/slot1</fqname>
+    </hal>
+</manifest>

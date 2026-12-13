@@ -1,0 +1,6 @@
+# FZ-M1 stay-awake (2026-11-06). "Android Power Button" is the uinput device of Bliss's suspend service
+# (SystemSuspend.cpp PowerbtndThread). It forwards the real power button as KEY_POWER, and after every forced
+# sleep it sends KEY_WAKEUP unconditionally - even when the sleep failed. With sleep.state=none (post-fs-data.sh)
+# the sleep always fails, so that wake-up would turn the screen straight back on. KEY_WAKEUP (143) is left out on
+# purpose: Android drops keys a layout does not map.
+key 116   POWER

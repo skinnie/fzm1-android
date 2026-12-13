@@ -1,0 +1,55 @@
+# FZ-M1 Toughpad (FZM1V-2) remix of Bliss OS 16.9.7: cameras, GPS, mobile network, stay-awake, Wi-Fi
+# watchdog. Sources and history: fzm1-camera/ (NOTES.md, ROM.md), fzm1-remix/.
+
+on early-init
+    # Stay awake: Bliss's suspend service force-suspends at every screen-off and ignores wake locks; in that
+    # s2idle the Wi-Fi link drops. "none" is not a valid state, so its write fails and the tablet stays up.
+    # (It caches sleep.state at the first suspend, so set it early; post-fs-data repeats it.)
+    setprop sleep.state none
+    # GPS HAL: gps.qmi.so (QMI through qmigps) instead of the serial NMEA gps.default.so
+    setprop ro.hardware.gps qmi
+
+on post-fs-data
+    setprop sleep.state none
+    mkdir /data/fzm1cam 0777 root root
+    mkdir /data/vendor/fzm1-gps 0770 root root
+    # Mobile network: our RIL (fork of the AOSP reference RIL for the Sierra EM7305, fzm1-camera/ril) is
+    # installed as libreference-ril.so; AT port = USB interface 3 (ttyUSB2 once qmigps picked config 1)
+    setprop vendor.rild.libpath /vendor/lib64/libreference-ril.so
+    setprop vendor.rild.libargs "-d /dev/ttyUSB2"
+    start fzm1gps
+
+on boot
+    exec_background u:r:su:s0 root -- /system/bin/sh /system/bin/fzm1-tweaks.sh
+
+on property:sys.boot_completed=1
+    exec_background u:r:su:s0 root -- /system/bin/sh /system/bin/fzm1-cam-start.sh
+    exec_background u:r:su:s0 root -- /system/bin/sh /system/bin/fzm1-firstboot.sh
+    exec_background u:r:su:s0 root -- /system/bin/sh /system/bin/fzm1-recovery.sh
+    start fzm1wifiwd
+
+service fzm1gps /system/bin/sh /system/bin/fzm1-gps.sh
+    user root
+    group root
+    seclabel u:r:su:s0
+    disabled
+
+service fzm1camd /system/bin/sh /system/bin/fzm1-camd.sh
+    user root
+    group root camera
+    seclabel u:r:su:s0
+    disabled
+
+service fzm1camprov /vendor/bin/hw/android.hardware.camera.provider@2.5-external-service
+    user cameraserver
+    group audio camera input drmrpc usb
+    setenv LD_PRELOAD /vendor/lib/libfzm1camshim.so
+    ioprio rt 4
+    capabilities SYS_NICE
+    disabled
+
+service fzm1wifiwd /system/bin/sh /system/bin/fzm1-wifi-watchdog.sh
+    user root
+    group root
+    seclabel u:r:su:s0
+    disabled

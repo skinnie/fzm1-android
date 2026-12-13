@@ -1,0 +1,380 @@
+#!/bin/busybox sh
+# FZ-M1 Recovery: a small recovery for the Panasonic Toughpad FZ-M1, booted by GRUB with our 6.18 kernel.
+# Finds FZ-M1 ROM packages (FZM1-ROM/<name>/manifest.txt) on every disk (eMMC, microSD, USB), groups
+# them by ROM and version, and restores them; can also back up the installed system to the SD card.
+# Volume up/down = move, A (or any other button) = select, power = back. Source: fzm1-camera/recovery/.
+/bin/busybox --install -s /bin
+export PATH=/bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev 2>/dev/null
+mkdir -p /tmp /mnt/s /mnt/t /mnt/e /mnt/sys
+LOG=/tmp/recovery.log
+exec 2>>$LOG
+REC_VERSION=2
+for m in wmi video sparse-keymap intel-hid intel-vbtn panasonic-laptop gpio_keys soc_button_array; do
+	insmod /lib/modules/$m.ko 2>>$LOG
+done
+echo 0 > /sys/module/printk/parameters/console_suspend 2>/dev/null
+dmesg -n 1
+
+# ---------- screen helpers (fbcon, 80x25 with the 16x32 font) ----------
+ESC=$(printf '\033')
+INV="${ESC}[7m"; NRM="${ESC}[0m"; BOLD="${ESC}[1m"; DIM="${ESC}[2m"; GRN="${ESC}[32m"; RED="${ESC}[31m"
+cls() { printf "${ESC}[2J${ESC}[H"; }
+header() {
+	cls
+	printf "${INV}%-80s${NRM}\n" "  FZ-M1 Recovery v$REC_VERSION                        $(date '+%Y-%m-%d %H:%M')"
+	[ -n "$1" ] && printf "\n ${BOLD}%s${NRM}\n" "$1"
+	echo
+}
+footer() { printf "\n${DIM} Volume +/- move   A or toggle select   Power back%s${NRM}\n" "${LASTKEY:+   (key $LASTKEY)}"; }
+getkey() {  # sets K to UP DOWN SELECT BACK
+	K=$(fzm1rec key 2>/tmp/key.raw)
+	LASTKEY=$(tail -1 /tmp/key.raw | cut -d' ' -f2)
+	echo "key $LASTKEY -> $K" >> $LOG
+}
+pause() { printf "\n Press any button to continue"; getkey; }
+
+# menu TITLE FILE: FILE has one item per line, "#text" lines are headings (not selectable).
+# Sets SEL to the chosen item's line number, or 0 for back.
+menu() {
+	title=$1 file=$2
+	n=$(wc -l < $file)
+	SEL=0 cur=1
+	while :; do
+		line=$(sed -n "${cur}p" $file)
+		case "$line" in "#"*) cur=$((cur % n + 1)); continue ;; esac
+		break
+	done
+	while :; do
+		header "$title"
+		i=0
+		while IFS= read -r item; do
+			i=$((i + 1))
+			case "$item" in
+			"#"*) printf "\n ${BOLD}%s${NRM}\n" "${item#?}" ;;
+			*) if [ $i = $cur ]; then printf " ${INV} > %-72s ${NRM}\n" "$item"; else printf "     %s\n" "$item"; fi ;;
+			esac
+		done < $file
+		footer
+		getkey
+		case $K in
+		UP|DOWN)
+			while :; do
+				if [ $K = UP ]; then cur=$((cur - 1)); [ $cur -lt 1 ] && cur=$n
+				else cur=$((cur + 1)); [ $cur -gt $n ] && cur=1; fi
+				case "$(sed -n "${cur}p" $file)" in "#"*) ;; *) break ;; esac
+			done ;;
+		SELECT) SEL=$cur; return ;;
+		BACK) SEL=0; return ;;
+		esac
+	done
+}
+confirm() {  # confirm TEXT...: A = yes, anything else = no
+	header "Please confirm"
+	for l in "$@"; do printf " %s\n" "$l"; done
+	printf "\n ${BOLD}A or toggle = start${NRM}      volume or power = cancel\n"
+	getkey
+	[ "$K" = SELECT ]
+}
+
+# run_progress LABEL OUTFILE CMD...: run CMD in the background, show OUTFILE's size while it runs
+run_progress() {
+	label=$1 outf=$2; shift 2
+	"$@" >>$LOG 2>&1 &
+	pid=$!
+	t0=$(date +%s)
+	while kill -0 $pid 2>/dev/null; do
+		s=0; [ -n "$outf" ] && [ -e "$outf" ] && s=$(( $(stat -c %s "$outf") / 1048576 ))
+		el=$(( $(date +%s) - t0 ))
+		printf "\r  %-40s %6s MB  %3d:%02d " "$label" "$s" $((el / 60)) $((el % 60))
+		sleep 2
+	done
+	wait $pid; rc=$?
+	if [ $rc = 0 ]; then printf "  ${GRN}ok${NRM}\n"; else printf "  ${RED}FAILED ($rc)${NRM}\n"; FAIL=1; fi
+	return $rc
+}
+
+# ---------- disks ----------
+# targets: the internal Bliss ext4 partition (label BlissOS) and the EFI partition (label SYSTEM)
+find_targets() {
+	TP4=$(findfs LABEL=BlissOS 2>/dev/null)
+	TP1=$(findfs LABEL=SYSTEM 2>/dev/null)
+}
+disk_of() {  # /dev/mmcblk0p4 -> /dev/mmcblk0, /dev/sda1 -> /dev/sda
+	case $1 in
+	*mmcblk*p[0-9]*|*nvme*p[0-9]*) echo ${1%p[0-9]*} ;;
+	*) echo $1 | sed 's/[0-9]*$//' ;;
+	esac
+}
+diskname() {  # human name of a block device: internal = the disk the Bliss partition is on
+	d=$(disk_of $1)
+	if [ -n "$TP4" ] && [ "$d" = "$(disk_of $TP4)" ]; then echo internal; return; fi
+	case $1 in
+	/dev/mmcblk*) [ "$(cat /sys/block/${d#/dev/}/device/type 2>/dev/null)" = SD ] && echo microSD || echo eMMC ;;
+	/dev/sd*) echo USB ;;
+	*) echo disk ;;
+	esac
+}
+free_dev() {  # unmount every mount of a device (the scan mounts everything read-only)
+	grep "^$1 " /proc/mounts | cut -d' ' -f2 | while read -r m; do umount $m 2>>$LOG; done
+}
+# mount every partition read-only under /mnt/s/<name>; list packages in /tmp/pkgs:
+#   dev|mountpoint|pkgdir|name|version|date|parts|note
+scan() {
+	find_targets
+	: > /tmp/pkgs
+	: > /tmp/mounts
+	sleep 1
+	for b in /sys/class/block/*; do
+		name=${b##*/}
+		case $name in loop*|ram*|*boot[01]|*rpmb) continue ;; esac
+		# partitions, and whole disks only when they have no partitions (a USB stick formatted whole)
+		if [ ! -e $b/partition ]; then ls $b | grep -qE "^${name}p?[0-9]+\$" && continue; fi
+		dev=/dev/$name mp=/mnt/s/$name
+		mkdir -p $mp
+		grep -q " $mp " /proc/mounts || mount -o ro $dev $mp 2>/dev/null || { rmdir $mp; continue; }
+		echo "$dev|$mp" >> /tmp/mounts
+		for m in $mp/FZM1-ROM/*/manifest.txt; do
+			[ -f "$m" ] || continue
+			d=${m%/manifest.txt}
+			get() { sed -n "s/^$1=//p" $m | head -1; }
+			echo "$dev|$mp|$d|$(get name)|$(get version)|$(get date) $(get time)|$(get parts)|$(get note)" >> /tmp/pkgs
+		done
+	done
+	sort -t'|' -k4,4 -k5,5r -k6,6r /tmp/pkgs -o /tmp/pkgs
+}
+
+# ---------- restore ----------
+restore_menu() {
+	header "Looking for ROM packages..."
+	scan
+	if [ ! -s /tmp/pkgs ]; then
+		echo " No FZM1-ROM packages found on any disk."
+		echo " (A package is a folder FZM1-ROM/<name>/ with manifest.txt, rom.tar.gz, esp.tar.gz.)"
+		pause; return
+	fi
+	: > /tmp/items; : > /tmp/map
+	last=""
+	while IFS='|' read -r dev mp d name ver date parts note; do
+		g="$name $ver"
+		if [ "$g" != "$last" ]; then echo "#$g" >> /tmp/items; echo "-" >> /tmp/map; last=$g; fi
+		c="system"; case " $parts " in *" data "*) c="system + data" ;; esac
+		printf "%-17s %-14s %-9s %s\n" "$date" "$c" "($(diskname $dev))" "$note" | cut -c1-70 >> /tmp/items
+		echo "$dev|$mp|$d|$name|$ver|$parts" >> /tmp/map
+	done < /tmp/pkgs
+	menu "Choose a package" /tmp/items
+	[ $SEL = 0 ] && return
+	IFS='|' read -r PDEV PMP PDIR PNAME PVER PPARTS <<EOF
+$(sed -n "${SEL}p" /tmp/map)
+EOF
+	PKG=$PDIR
+	: > /tmp/act
+	echo "Repair system  (keep my apps and data)" >> /tmp/act
+	case " $PPARTS " in *" data "*) echo "Full restore   (system + apps and data from this backup)" >> /tmp/act ;; esac
+	echo "Clean install  (system only, start with empty data)" >> /tmp/act
+	echo "Back" >> /tmp/act
+	menu "$PNAME $PVER: what to do?" /tmp/act
+	[ $SEL = 0 ] && return
+	ACT=$(sed -n "${SEL}p" /tmp/act | cut -d' ' -f1)
+	[ "$ACT" = Back ] && return
+	do_restore "$ACT"
+}
+
+do_restore() {
+	act=$1
+	find_targets
+	if [ -z "$TP4" ] || [ -z "$TP1" ]; then
+		header "Restore"; echo " Bliss partition (label BlissOS) or EFI partition (label SYSTEM) not found."; pause; return
+	fi
+	src=$(sed -n 's/^srcdir=//p' $PKG/manifest.txt); src=${src:-android-2024-10-12}
+	ouuid=$(sed -n 's/^uuid=//p' $PKG/manifest.txt)
+	case $act in
+	Repair) what="Replaces the system ($src: kernel, system.img, FZ-M1 files, boot menu). Apps and data stay." ;;
+	Full) what="ERASES the installed system and ALL apps and data, then restores both from the backup." ;;
+	Clean) what="ERASES the installed system and ALL apps and data. Starts like a new tablet." ;;
+	esac
+	confirm "$PNAME $PVER  ->  $TP4 (internal)" "" "$what" "" "Windows is not touched."  || return
+	header "$act: $PNAME $PVER"
+	echo "== restore $act from $PKG to $TP4 / $TP1 $(date)" >> $LOG
+	FAIL=0
+	free_dev $TP4; free_dev $TP1
+	mount -t ext4 $TP4 /mnt/t || { echo " cannot mount $TP4"; pause; return; }
+	mount -t vfat $TP1 /mnt/e || { echo " cannot mount $TP1"; umount /mnt/t; pause; return; }
+	sums="rom.tar.gz esp.tar.gz $(cd $PKG && ls sparse-*.gz 2>/dev/null)"; [ $act = Full ] && sums="$sums data.tar.gz"
+	if [ -f $PKG/SHA256SUMS ]; then
+		for f in $sums; do
+			grep " $f\$" $PKG/SHA256SUMS > /tmp/sum1
+			(cd $PKG && run_progress "checking $f" "" sha256sum -c /tmp/sum1) || { echo " $f is damaged, nothing was changed."; umount /mnt/t /mnt/e; pause; return; }
+		done
+	fi
+	T=/mnt/t
+	case $act in
+	Repair) rm -rf $T/$src/kernel $T/$src/initrd.img $T/$src/system.img $T/$src/fzm1cam $T/$src/fzm1 $T/$src/scripts ;;
+	*) run_progress "erasing the old system" "" rm -rf $T/$src ;;
+	esac
+	run_progress "system" "" tar --numeric-owner -xzf $PKG/rom.tar.gz -C $T || { echo " restore failed, see the shell / $LOG"; pause; }
+	if [ -s $PKG/sparse.list ]; then  # sparse files saved apart (modules.img)
+		while read -r n mode uid gid f; do
+			run_progress "sparse ${f##*/}" "" sh -c "zcat $PKG/sparse-$n.gz | fzm1rec sparse-restore '$T/$f' && chown $uid:$gid '$T/$f' && chmod $mode '$T/$f'"
+		done < $PKG/sparse.list
+	fi
+	if [ $act = Full ]; then
+		run_progress "apps and data" "" tar --numeric-owner -xzf $PKG/data.tar.gz -C $T
+	fi
+	mkdir -p $T/$src/data
+	chown 1000:1000 $T/$src/data; chmod 0771 $T/$src/data  # system:system rwxrwx--x, as Android made it
+	if [ -f $PKG/data.labels.gz ]; then
+		zcat $PKG/data.labels.gz > /tmp/labels
+		run_progress "SELinux labels" "" fzm1rec labels-apply $T/$src/data /tmp/labels
+	fi
+	# boot loader: the package's \EFI\BlissOS, pointed at this partition, recovery entry kept
+	cp /mnt/e/EFI/BlissOS/grub.cfg /tmp/grub.cfg.before 2>/dev/null
+	rm -rf /mnt/e/EFI/BlissOS
+	run_progress "boot loader" "" tar -xzf $PKG/esp.tar.gz -C /mnt/e
+	nuuid=$(fzm1rec uuid $TP4)
+	if [ -n "$ouuid" ] && [ -n "$nuuid" ] && [ "$ouuid" != "$nuuid" ]; then
+		sed -i "s/$ouuid/$nuuid/g" /mnt/e/EFI/BlissOS/grub.cfg $T/boot/grub/android.cfg 2>/dev/null
+	fi
+	grep -q "fzm1rec" /mnt/e/EFI/BlissOS/grub.cfg $T/boot/grub/android.cfg 2>/dev/null || cat /fzm1rec-grub.cfg >> /mnt/e/EFI/BlissOS/grub.cfg
+	sync
+	umount /mnt/t /mnt/e
+	echo "== restore done $(date) fail=$FAIL" >> $LOG
+	if [ $FAIL = 0 ]; then printf "\n ${GRN}${BOLD}Done.${NRM} Choose Reboot in the main menu.\n"
+	else printf "\n ${RED}${BOLD}Something failed${NRM} (see above). The log is saved to the SD card at reboot.\n"; fi
+	pause
+}
+
+# ---------- backup ----------
+backup_menu() {
+	find_targets
+	[ -n "$TP4" ] || { header "Backup"; echo " Bliss partition (label BlissOS) not found."; pause; return; }
+	header "Looking for a disk to save to..."
+	scan
+	: > /tmp/items; : > /tmp/map
+	while IFS='|' read -r dev mp; do
+		case $(diskname $dev) in internal) continue ;; esac
+		free=$(df -m $mp | awk 'NR==2 {print $4}')
+		printf "%-8s %-14s %6s MB free\n" "$(diskname $dev)" "$dev" "$free" >> /tmp/items
+		echo "$dev|$mp" >> /tmp/map
+	done < /tmp/mounts
+	[ -s /tmp/items ] || { echo " No microSD or USB disk found."; pause; return; }
+	menu "Save the backup to" /tmp/items
+	[ $SEL = 0 ] && return
+	IFS='|' read -r DDEV DMP <<EOF
+$(sed -n "${SEL}p" /tmp/map)
+EOF
+	printf "System only\nSystem + apps and data\nBack\n" > /tmp/act
+	menu "What to save" /tmp/act
+	[ $SEL = 0 ] || [ $SEL = 3 ] && return
+	withdata=$([ $SEL = 2 ] && echo 1)
+	# what is installed: read build.prop from the system image
+	FAIL=0
+	free_dev $TP4
+	mount -t ext4 -o ro $TP4 /mnt/t || { echo " cannot mount $TP4"; pause; return; }
+	src=$(cd /mnt/t && ls -d android-* 2>/dev/null | head -1)
+	name="Android" ver="unknown" build=""
+	if [ -f /mnt/t/$src/system.img ] && mount -o loop,ro /mnt/t/$src/system.img /mnt/sys 2>>$LOG; then
+		bp=/mnt/sys/system/build.prop; [ -f $bp ] || bp=/mnt/sys/build.prop
+		build=$(sed -n 's/^ro.bliss.build=//p' $bp)
+		ver=$(echo "$build" | sed -n 's/^Bliss-v\([0-9.]*\)-.*/\1/p')
+		[ -n "$ver" ] && name="Bliss OS" || ver=$(sed -n 's/^ro.build.version.release=//p' $bp)
+		aver=$(sed -n 's/^ro.build.version.release=//p' $bp); bid=$(sed -n 's/^ro.build.id=//p' $bp)
+		umount /mnt/sys
+	fi
+	stamp=$(date +%Y%m%d-%H%M)
+	parts="rom esp"; [ -n "$withdata" ] && parts="rom esp data"
+	confirm "Save $name $ver ($src) from $TP4" "to $(diskname $DDEV) $DDEV, folder FZM1-ROM/" "" \
+		"$([ -n "$withdata" ] && echo "System + apps and data: can take an hour." || echo "System only: about 15 minutes.")" || { umount /mnt/t; return; }
+	mount -o remount,rw $DMP || { echo " cannot write to $DDEV"; umount /mnt/t; pause; return; }
+	dir=$(echo "$name" | tr 'A-Z ' 'a-z-')
+	O=$DMP/FZM1-ROM/$dir-$ver-fzm1-$stamp
+	mkdir -p $O
+	header "Backup: $name $ver"
+	echo "== backup $src -> $O $(date)" >> $LOG
+	cd /mnt/t
+	# system part: explicit list (busybox tar has no --exclude): no logs/old kernels; sparse files
+	# (KernelSU's modules.img: 1 TB apparent, ~20 MB data) are saved apart with fzm1rec sparse-save
+	echo "$src" > /tmp/romlist; echo "$src/data" >> /tmp/romlist; echo boot >> /tmp/romlist
+	for f in $src/kernel $src/initrd.img $src/system.img $src/fzm1cam $src/fzm1 $src/scripts $src/data/adb $src/data/fzm1cam boot/grub; do
+		[ -e "$f" ] && find "$f" >> /tmp/romlist
+	done
+	grep -vE "^$src/fzm1cam/(boot\.log|[^/]*\.oct3$|[^/]*\.bak)" /tmp/romlist > /tmp/romlist2
+	: > /tmp/sparse
+	find $src/fzm1cam $src/data/adb $src/data/fzm1cam $src/fzm1 -type f -size +65536k 2>/dev/null | while read -r f; do
+		set -- $(stat -c "%s %b" "$f")
+		[ $(( $2 * 512 * 4 )) -lt $1 ] && echo "$f" >> /tmp/sparse
+	done
+	[ -s /tmp/sparse ] && grep -vxF -f /tmp/sparse /tmp/romlist2 > /tmp/romlist || cp /tmp/romlist2 /tmp/romlist
+	run_progress "system" $O/rom.tar.gz tar --numeric-owner --no-recursion -czf $O/rom.tar.gz $(cat /tmp/romlist)
+	: > $O/sparse.list
+	n=0
+	while read -r f; do
+		n=$((n + 1))
+		echo "$n $(stat -c '%a %u %g' "$f") $f" >> $O/sparse.list
+		run_progress "sparse ${f##*/}" "" sh -c "fzm1rec sparse-save '$f' | gzip > $O/sparse-$n.gz"
+	done < /tmp/sparse
+	if [ -n "$withdata" ]; then
+		files=""
+		for f in $src/data/* $src/data/.[!.]*; do
+			[ -e "$f" ] || continue
+			case ${f##*/} in adb|fzm1cam|cache) ;; *) files="$files $f" ;; esac
+		done
+		run_progress "apps and data" $O/data.tar.gz tar --numeric-owner -czf $O/data.tar.gz $files
+	fi
+	run_progress "SELinux labels" $O/data.labels.gz sh -c "fzm1rec labels-save /mnt/t/$src/data | gzip > $O/data.labels.gz"
+	cd /
+	free_dev $TP1
+	if mount -t vfat -o ro $TP1 /mnt/e; then
+		cd /mnt/e; run_progress "boot loader" "" tar -czf $O/esp.tar.gz EFI/BlissOS; cd /
+		umount /mnt/e
+	else
+		echo " cannot mount the EFI partition $TP1"; FAIL=1
+	fi
+	uuid=$(fzm1rec uuid $TP4)
+	cat > $O/manifest.txt <<EOM
+# FZ-M1 ROM package (made by FZ-M1 Recovery v$REC_VERSION)
+format=1
+name=$name
+version=$ver
+android=$aver
+build=$build $bid
+date=$(date +%Y-%m-%d)
+time=$(date +%H:%M)
+device=FZM1V-2
+srcdir=$src
+uuid=$uuid
+parts=$parts
+note=backup from recovery
+EOM
+	cp /init $O/recovery-init.sh 2>/dev/null
+	run_progress "checksums" "" sh -c "cd $O && sha256sum rom.tar.gz esp.tar.gz \$(ls sparse-*.gz 2>/dev/null) $([ -n "$withdata" ] && echo data.tar.gz) > SHA256SUMS"
+	sync
+	umount /mnt/t
+	mount -o remount,ro $DMP
+	echo "== backup done $(date) fail=$FAIL" >> $LOG
+	if [ $FAIL = 0 ]; then printf "\n ${GRN}${BOLD}Done.${NRM} Saved in FZM1-ROM/${O##*/}\n"
+	else printf "\n ${RED}${BOLD}The backup is incomplete${NRM} (see above). Folder: FZM1-ROM/${O##*/}\n"; fi
+	pause
+}
+
+save_log() {  # copy the log next to the packages on the first writable SD/USB disk
+	while IFS='|' read -r dev mp; do
+		case $(diskname $dev) in microSD|USB) ;; *) continue ;; esac
+		mount -o remount,rw $mp 2>/dev/null && mkdir -p $mp/FZM1-ROM && cp $LOG $mp/FZM1-ROM/recovery-$(date +%Y%m%d-%H%M).log && sync && break
+	done < /tmp/mounts 2>/dev/null
+}
+
+# ---------- main ----------
+printf "Restore a ROM package\nBack up this system\nShell (needs a keyboard)\nReboot\nPower off\n" > /tmp/main
+while :; do
+	menu "Main menu" /tmp/main
+	case $SEL in
+	1) restore_menu ;;
+	2) backup_menu ;;
+	3) cls; echo "Recovery shell. 'exit' returns to the menu. Log: $LOG"; setsid cttyhack sh ;;
+	4) save_log; sync; umount -a -r 2>/dev/null; reboot -f ;;
+	5) save_log; sync; umount -a -r 2>/dev/null; poweroff -f ;;
+	esac
+done

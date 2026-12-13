@@ -1,0 +1,13 @@
+FZ-M1 Bliss remix wallpapers: from Linux Mint's wallpaper collection (cropped/scaled to 2560x1600).
+Only freely licensed images are included.
+
+| jbaer       | John Baer            | https://www.flickr.com/photos/j_baer                      | https://creativecommons.org/licenses/by-sa/2.0/ |
+| mfakurian   | Milad Fakurian       | https://unsplash.com/@fakurian                            | Unsplash License                                |
+| mpiwnicki   | Marek Piwnicki       | https://marpiwnicki.github.io                             | Unsplash License                                |
+| pczerwinski | Pawel Czerwinski     | https://unsplash.com/@pawel_czerwinski                    | Unsplash License                                |
+| porioni     | Philip Oroni         | https://unsplash.com/@philipsfuture                       | Unsplash License                                |
+| sayantan    | Sayantan Chaudhuri   | https://www.flickr.com/photos/55253462@N03                | https://creativecommons.org/licenses/by-sa/2.0/ |
+| sjohnson    | Steve Johnson        | https://artbystevej.com                                   | Unsplash License                                |
+| theftiba    | Toa Heftiba          | http://www.heftiba.co.uk                                  | Unsplash License                                |
+
+Unsplash License: https://unsplash.com/license   CC BY-SA 2.0: https://creativecommons.org/licenses/by-sa/2.0/
