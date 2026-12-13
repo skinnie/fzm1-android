@@ -40,9 +40,9 @@ Android-x86 / Android-Generic projects for the base system.
 
 ## Install
 
-Download an ISO from [Releases](../../releases), write it to a USB stick (dd, or Rufus in DD mode), boot it from the
-FZ-M1's boot menu with Secure Boot off, and pick "Installation". **Back up first.** So far the ROM has been installed
-on one tablet that already had Bliss OS; a fresh install next to Windows is not tested yet.
+Build the ISO yourself ([`docs/BUILD-ANDROID14.md`](docs/BUILD-ANDROID14.md)), write it to a USB stick (dd, or Rufus
+in DD mode), boot it from the FZ-M1's boot menu with Secure Boot off, and pick "Installation". **Back up first.** So far
+the ROM has been installed on one tablet that already had Bliss OS; a fresh install next to Windows is not tested yet.
 
 ## Licences
 
